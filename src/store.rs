@@ -193,7 +193,30 @@ impl Store {
         let key = new_key();
         self.copy_layout(&self.config, &self.layouts.join(&key))?;
         put(&self.st("layout"), &key)?;
+        if self.base().is_none() {
+            put(&self.st("base"), &key)?;
+        }
         Ok(key)
+    }
+
+    pub fn base(&self) -> Option<String> {
+        let key = read_state(&self.st("base"));
+        (valid_key(&key) && self.layouts.join(&key).is_dir()).then_some(key)
+    }
+
+    // Moods saved before omg kept layouts have none. They were made on the
+    // layout omg first saw, so they get that one back rather than whatever
+    // is up now, which may be a fresh start.
+    fn base_layout(&self) -> Result<Option<String>, String> {
+        if let Some(key) = self.base() {
+            return Ok(Some(key));
+        }
+        let active = self.ensure_layout()?;
+        if self.layouts.join(&active).join(FRESH).exists() {
+            return Ok(None);
+        }
+        put(&self.st("base"), &active)?;
+        Ok(Some(active))
     }
 
     fn scheduled_note(&self, name: &str) -> Option<String> {
@@ -349,8 +372,11 @@ impl Store {
     }
 
     pub fn apply_named(&self, name: &str) -> Result<Done, String> {
-        let m = self.load(name)?;
+        let mut m = self.load(name)?;
         let _l = self.lock()?;
+        if m.layout.is_none() {
+            m.layout = self.base_layout()?;
+        }
         self.apply(&m, true)
     }
 
@@ -518,6 +544,21 @@ mod tests {
         let key = s.ensure_layout().unwrap();
         assert_eq!(fs::read_to_string(s.layouts.join(&key).join(LAYOUT_FILES[0])).unwrap(), "mine");
         assert_eq!(s.ensure_layout().unwrap(), key);
+        assert_eq!(s.base(), Some(key));
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn old_moods_get_the_first_layout() {
+        let s = store("base");
+        fs::create_dir_all(s.layouts.join("orig")).unwrap();
+        put(&s.st("layout"), "orig").unwrap();
+        assert_eq!(s.base_layout().unwrap().as_deref(), Some("orig"));
+        put(&s.layouts.join("new").join(FRESH), "").unwrap();
+        put(&s.st("layout"), "new").unwrap();
+        assert_eq!(s.base_layout().unwrap().as_deref(), Some("orig"), "a fresh start does not move it");
+        fs::remove_file(s.st("base")).unwrap();
+        assert_eq!(s.base_layout().unwrap(), None, "a fresh layout never becomes the base");
         fs::remove_dir_all(&s.config).unwrap();
     }
 

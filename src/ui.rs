@@ -30,7 +30,10 @@ fn write_list(store: &Store, dir: &Path, cache: &Path, message: &str) -> Result<
         .names()
         .into_iter()
         .filter_map(|name| {
-            let m = store.load(&name).ok()?;
+            let mut m = store.load(&name).ok()?;
+            if m.layout.is_none() {
+                m.layout = store.base();
+            }
             let cfg = m.wallpaper.as_ref().map(|w| &w.config);
             let image = m.preview.clone().or_else(|| cfg?.get("Image").cloned()).unwrap_or_default();
             let image = if image.starts_with('/') { format!("file://{image}") } else { image };
