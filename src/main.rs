@@ -1,4 +1,3 @@
-mod desk;
 mod ini;
 mod kde;
 mod mood;
@@ -13,7 +12,7 @@ use std::process::exit;
 use std::time::Instant;
 use store::{Done, Store};
 
-const USAGE: &str = "usage: omg [ui | list | current | apply NAME | save NAME | undo | new | delete NAME | rename OLD NEW | desk | tick | timer]";
+const USAGE: &str = "usage: omg [ui | list | current | apply NAME | save NAME | undo | reset | delete NAME | rename OLD NEW | tick | timer]";
 
 fn report(name: &str, (n, note): Done, t: Instant) {
     if let Some(note) = note {
@@ -60,10 +59,9 @@ fn main() {
         ["apply", name] => store.apply_named(name).map(|d| report(name, d, t)),
         ["save", name] => store.save(name).map(|_| println!("saved {name}")),
         ["undo"] => store.undo().map(|d| report("undo", d, t)),
-        ["new"] => store.new_desktop().map(|n| println!("new desktop with {n}")),
+        ["reset"] => store.reset().map(|n| println!("started over as {n}")),
         ["delete", name] => store.delete(name).map(warn),
         ["rename", old, new] => store.rename(old, new).map(warn),
-        ["desk"] => store.desk().map(|d| report("desk", d, t)),
         ["tick"] => store.tick().map(|d| report("tick", d, t)),
         ["timer"] => timer(&store),
         _ => Err(USAGE.to_string()),

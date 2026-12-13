@@ -25,7 +25,6 @@ fn thumb(cache: &Path, image: &str) -> Option<PathBuf> {
 
 fn write_list(store: &Store, dir: &Path, cache: &Path, message: &str) -> Result<Vec<PathBuf>, String> {
     let cur = store.current();
-    let desks = store.desk_names();
     let mut thumbs = Vec::new();
     let items: Vec<_> = store
         .names()
@@ -45,7 +44,6 @@ fn write_list(store: &Store, dir: &Path, cache: &Path, message: &str) -> Result<
                 "ready": ready,
                 "color": cfg.and_then(|c| c.get("Color")).map(|c| hex(c)).unwrap_or_default(),
                 "active": m.changes(&cur).is_empty(),
-                "desk": desks.get(&name).map(|d| d.join(", ")).unwrap_or_default(),
             }))
         })
         .collect();
@@ -122,7 +120,7 @@ pub fn run(store: &Store) -> Result<(), String> {
             "save" => store.save(arg).map(|_| None),
             "undo" => store.undo().map(note),
             // the window is already gone, so a failure goes to a notification
-            "new" => store.new_desktop().map(|_| None).inspect_err(|e| {
+            "reset" => store.reset().map(|_| None).inspect_err(|e| {
                 let _ = Command::new("notify-send").args(["OMG Theme Switcher", e]).status();
             }),
             "delete" => store.delete(arg),
