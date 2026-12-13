@@ -1,7 +1,0 @@
-[Unit]
-Description=Apply the mood of the current virtual desktop
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/omg desk
-CollectMode=inactive-or-failed
