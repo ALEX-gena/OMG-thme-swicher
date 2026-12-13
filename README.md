@@ -8,7 +8,9 @@ differs, with the steps run in parallel.
 
     cargo build --release
     install -Dm755 target/release/omg ~/.local/bin/omg
-    install -Dm644 omg.desktop ~/.local/share/applications/omg.desktop
+    sed "s|^Exec=omg|Exec=$HOME/.local/bin/omg|" omg.desktop > ~/.local/share/applications/omg.desktop
+
+The sed is only needed when `~/.local/bin` is not in the session's PATH.
 
 Needs `qml6` (qt6-declarative) for the window and the usual Plasma tools
 (`plasma-apply-*`, `kwriteconfig6`, `qdbus6`).
