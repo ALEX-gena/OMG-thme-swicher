@@ -23,6 +23,7 @@ const KITTY_KEYS: &[&str] = &[
 ];
 
 pub const KITTY_INCLUDE: &str = "include omg.conf";
+pub const DEFAULT_FONT: &str = "Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1";
 
 pub fn capture(config: &Path) -> Mood {
     let globals = Ini::load_kde(config, "kdeglobals");
@@ -42,7 +43,7 @@ pub fn capture(config: &Path) -> Mood {
         decoration_theme: get(&kwin, "[org.kde.kdecoration2]", "theme", "Breeze"),
         icons: get(&globals, "[Icons]", "Theme", "breeze"),
         cursor: get(&input, "[Mouse]", "cursorTheme", "breeze_cursors"),
-        font: get(&globals, "[General]", "font", "Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+        font: get(&globals, "[General]", "font", DEFAULT_FONT),
     };
     // plasmashell writes appletsrc some seconds after a change, so a file read
     // right after an apply would see the old wallpaper

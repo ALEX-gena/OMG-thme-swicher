@@ -1,4 +1,4 @@
-use crate::mood::Mood;
+use crate::mood::{Kde, Mood, Wallpaper};
 use crate::{desk, kde, sched};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -282,34 +282,75 @@ impl Store {
         Ok(done)
     }
 
-    // Keeps what is on screen (under the mood it is exactly, or a new "auto"
-    // one), then adds a desktop with a copy of it to change from there.
+    // What a new desktop starts from: ~/.config/omg/blank.toml, or a plain
+    // dark Breeze with a single color wallpaper.
+    fn blank(&self) -> Result<Mood, String> {
+        let path = self.config.join("omg/blank.toml");
+        if path.exists() {
+            return read(&path);
+        }
+        let s = |v: &str| Some(v.to_string());
+        let m = Mood {
+            wallpaper: Some(Wallpaper {
+                plugin: "org.kde.color".into(),
+                config: [("Color".to_string(), "#1b1e24".to_string())].into(),
+            }),
+            kde: Kde {
+                colors: s("BreezeDark"),
+                accent: s(""),
+                plasma: s("default"),
+                decoration: s("org.kde.breeze"),
+                decoration_theme: s("Breeze"),
+                icons: s("breeze-dark"),
+                cursor: s("breeze_cursors"),
+                font: s(kde::DEFAULT_FONT),
+            },
+            ..Default::default()
+        };
+        Ok(m)
+    }
+
+    // Keeps what is on screen (under the desktop's mood, the mood it is
+    // exactly, or a new "auto" one), then opens a new desktop that starts
+    // from the blank look.
     pub fn new_desktop(&self) -> Result<String, String> {
         let _l = self.lock()?;
         self.settle()?;
+        let fresh = self.blank()?;
         let look = self.current();
         let here = desk::current()?;
         let mut b = self.binds()?;
-        if let Entry::Vacant(slot) = b.desktops.entry(here) {
-            let name = match self.matching(&look) {
-                Some(n) => n,
-                None => {
-                    let n = self.unique(&format!("自動 {}", sched::now("%m-%d %H:%M")));
-                    self.store(&n, look.clone())?;
-                    n
+        match b.desktops.entry(here) {
+            Entry::Occupied(slot) => {
+                let name = slot.get();
+                if let Ok(old) = self.load(name) {
+                    self.store(name, old.refresh(&look, self.kitty_included()))?;
                 }
-            };
-            slot.insert(name);
+            }
+            Entry::Vacant(slot) => {
+                let name = match self.matching(&look) {
+                    Some(n) => n,
+                    None => {
+                        let n = self.unique(&format!("自動 {}", sched::now("%m-%d %H:%M")));
+                        self.store(&n, look)?;
+                        n
+                    }
+                };
+                slot.insert(name);
+            }
         }
         let count = desk::list()?.len();
         let id = desk::create(&(count + 1).to_string())?;
         let name = self.unique(&format!("デスクトップ {}", count + 1));
-        self.store(&name, look)?;
+        self.store(&name, fresh.clone())?;
         b.desktops.insert(id.clone(), name.clone());
         self.write_binds(&b)?;
         desk::switch(&id)?;
-        // the look is already the new desktop's, nothing for "omg desk" to do
+        // the old desktop is saved above, so "omg desk" has nothing left to do
         put(&self.st("desk"), &id)?;
+        let _ = fs::remove_file(self.st("last.toml"));
+        let _ = fs::remove_file(self.st("last.bind"));
+        self.apply(&fresh, false).inspect_err(|_| self.taint(&id))?;
         Ok(name)
     }
 
@@ -430,6 +471,17 @@ mod tests {
         assert!(s.delete("b").unwrap().is_none());
         assert!(!s.binds().unwrap().desktops.contains_key("d2"));
         assert_eq!(s.names(), vec!["night"]);
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn blank_look_and_override() {
+        let s = store("blank");
+        let b = s.blank().unwrap();
+        assert_eq!(b.wallpaper.unwrap().plugin, "org.kde.color");
+        assert_eq!(b.kde.colors.as_deref(), Some("BreezeDark"));
+        write(&s.config.join("omg/blank.toml"), &mood("Etcher")).unwrap();
+        assert_eq!(s.blank().unwrap(), mood("Etcher"));
         fs::remove_dir_all(&s.config).unwrap();
     }
 
