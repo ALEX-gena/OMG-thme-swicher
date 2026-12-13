@@ -44,9 +44,12 @@ pub fn capture(config: &Path) -> Mood {
         cursor: get(&input, "[Mouse]", "cursorTheme", "breeze_cursors"),
         font: get(&globals, "[General]", "font", "Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
     };
+    // plasmashell writes appletsrc some seconds after a change, so a file read
+    // right after an apply would see the old wallpaper
+    let live = if cfg!(test) { None } else { wallpaper_live() };
     Mood {
         preview: None,
-        wallpaper: wallpaper(&applets),
+        wallpaper: live.or_else(|| wallpaper(&applets)),
         kde,
         kitty: kitty(&config.join("kitty")),
     }
@@ -72,6 +75,22 @@ pub fn hex(v: &str) -> String {
         [r, g, b] | [r, g, b, _] => format!("#{r:02x}{g:02x}{b:02x}"),
         _ => v.to_string(),
     }
+}
+
+const READ_WALLPAPER: &str = "const d = desktops().find(d => d.screen === 0) || desktops()[0]; \
+    d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General']; const c = {}; \
+    for (const k of d.configKeys) c[k] = String(d.readConfig(k)); \
+    print(JSON.stringify({plugin: d.wallpaperPlugin, config: c}))";
+
+fn wallpaper_live() -> Option<Wallpaper> {
+    let out = Command::new("qdbus6")
+        .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", READ_WALLPAPER])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice(String::from_utf8_lossy(&out.stdout).trim().as_bytes()).ok()
 }
 
 fn wallpaper(applets: &Ini) -> Option<Wallpaper> {
