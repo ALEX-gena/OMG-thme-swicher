@@ -1,0 +1,6 @@
+[Unit]
+Description=Apply the mood for this time of day
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/omg tick
