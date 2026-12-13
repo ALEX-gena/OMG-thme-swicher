@@ -12,6 +12,9 @@ pub struct Mood {
     pub kde: Kde,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kitty: Option<Kitty>,
+    // key of the saved panel and widget layout, see Store::switch_layout
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -93,12 +96,13 @@ impl Wallpaper {
 
 impl Mood {
     pub fn is_empty(&self) -> bool {
-        self.wallpaper.is_none() && self.kde.is_empty() && self.kitty.is_none()
+        self.wallpaper.is_none() && self.kde.is_empty() && self.kitty.is_none() && self.layout.is_none()
     }
 
     pub fn count(&self) -> usize {
         self.wallpaper.is_some() as usize
             + self.kitty.is_some() as usize
+            + self.layout.is_some() as usize
             + self.kde.fields().iter().filter(|f| f.is_some()).count()
     }
 
@@ -132,6 +136,9 @@ impl Mood {
                 out.kitty = Some(k.clone());
             }
         }
+        if self.layout.is_some() && self.layout != cur.layout {
+            out.layout.clone_from(&self.layout);
+        }
         out
     }
 
@@ -149,24 +156,8 @@ impl Mood {
         if self.kitty.is_some() {
             out.kitty.clone_from(&cur.kitty);
         }
-        out
-    }
-
-    // self with the values on screen for the fields it already has. A hand
-    // written mood that names three things stays at three things. kitty is
-    // only taken when omg.conf is in use, otherwise look has kitty.conf's.
-    pub fn refresh(&self, look: &Mood, kitty: bool) -> Mood {
-        let mut out = self.clone();
-        if out.wallpaper.is_some() {
-            out.wallpaper.clone_from(&look.wallpaper);
-        }
-        for (o, l) in out.kde.fields_mut().into_iter().zip(look.kde.fields()) {
-            if o.is_some() && l.is_some() {
-                o.clone_from(l);
-            }
-        }
-        if kitty && out.kitty.is_some() {
-            out.kitty.clone_from(&look.kitty);
+        if self.layout.is_some() {
+            out.layout.clone_from(&cur.layout);
         }
         out
     }
@@ -189,6 +180,9 @@ impl Mood {
         }
         if older.kitty.is_some() {
             self.kitty.clone_from(&older.kitty);
+        }
+        if older.layout.is_some() {
+            self.layout.clone_from(&older.layout);
         }
     }
 }
@@ -249,21 +243,18 @@ mod tests {
     }
 
     #[test]
-    fn refresh_keeps_shape() {
-        let mut old = mood_with_colors("A");
-        old.preview = Some("/p.png".into());
-        old.kitty = Some(Kitty { opacity: Some(0.9), ..Default::default() });
-        let mut look = mood_with_colors("B");
-        look.kde.font = Some("Noto Sans,11".into());
-        look.kitty = Some(Kitty { opacity: Some(0.45), ..Default::default() });
-        let r = old.refresh(&look, false);
-        assert_eq!(r.kde.colors.as_deref(), Some("B"));
-        assert!(r.kde.font.is_none());
-        assert_eq!(r.kitty.as_ref().unwrap().opacity, Some(0.9));
-        assert_eq!(r.preview.as_deref(), Some("/p.png"));
-        assert_eq!(old.refresh(&look, true).kitty.unwrap().opacity, Some(0.45));
-        assert!(!old.same_look(&look));
+    fn layout_diff_and_undo() {
+        let mut cur = mood_with_colors("A");
+        cur.layout = Some("l1".into());
+        let mut want = mood_with_colors("A");
+        want.layout = Some("l2".into());
+        let ch = want.changes(&cur);
+        assert_eq!(ch.layout.as_deref(), Some("l2"));
+        assert_eq!(ch.count(), 1);
+        assert_eq!(ch.mask(&cur).layout.as_deref(), Some("l1"));
+        assert!(mood_with_colors("A").changes(&cur).is_empty());
         assert!(mood_with_colors("B").same_look(&Mood { preview: Some("/x".into()), ..mood_with_colors("B") }));
+        assert!(!want.same_look(&cur));
     }
 
     fn mood_with_colors(c: &str) -> Mood {
