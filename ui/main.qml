@@ -389,7 +389,7 @@ Window {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: {
                     if (win.onNew)
-                        return "今の見た目を残して、新しいデスクトップで変える"
+                        return "今の見た目を残して、真っさらなデスクトップを開く"
                     const d = win.moods[win.current].desk
                     return (win.current + 1) + " / " + win.moods.length + (d ? "      " + d : "")
                 }
