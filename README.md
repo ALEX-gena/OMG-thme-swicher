@@ -92,7 +92,8 @@ Picking a mood with another layout restarts plasmashell with that layout,
 which takes a few seconds; moods with the same layout switch at once. Changes
 made to the panels are kept for the layout that was on screen. Undo right
 after a reset brings the old panels back. Moods without `layout` (saved by
-older versions, or written by hand) leave the panels as they are. Saved
+older versions, or written by hand) get the first layout omg saved, whose key
+is in `~/.local/state/omg/base`. Saved
 layouts are never deleted, not even with their mood.
 
 In the picker "+" asks for a second Enter before it starts over.
