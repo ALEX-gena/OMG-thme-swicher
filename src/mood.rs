@@ -152,6 +152,30 @@ impl Mood {
         out
     }
 
+    // self with the values on screen for the fields it already has. A hand
+    // written mood that names three things stays at three things. kitty is
+    // only taken when omg.conf is in use, otherwise look has kitty.conf's.
+    pub fn refresh(&self, look: &Mood, kitty: bool) -> Mood {
+        let mut out = self.clone();
+        if out.wallpaper.is_some() {
+            out.wallpaper.clone_from(&look.wallpaper);
+        }
+        for (o, l) in out.kde.fields_mut().into_iter().zip(look.kde.fields()) {
+            if o.is_some() && l.is_some() {
+                o.clone_from(l);
+            }
+        }
+        if kitty && out.kitty.is_some() {
+            out.kitty.clone_from(&look.kitty);
+        }
+        out
+    }
+
+    pub fn same_look(&self, other: &Mood) -> bool {
+        let strip = |m: &Mood| Mood { preview: None, ..m.clone() };
+        strip(self) == strip(other)
+    }
+
     // Fields set in older replace ours. Used when an apply failed half way, so
     // retrying it does not lose the values from before the first try.
     pub fn keep_older(&mut self, older: &Mood) {
@@ -222,6 +246,30 @@ mod tests {
         let undo = ch.mask(&cur);
         assert_eq!(undo.kde.accent.as_deref(), Some(""));
         assert_eq!(undo.kde.colors.as_deref(), Some("BreezeDark"));
+    }
+
+    #[test]
+    fn refresh_keeps_shape() {
+        let mut old = mood_with_colors("A");
+        old.preview = Some("/p.png".into());
+        old.kitty = Some(Kitty { opacity: Some(0.9), ..Default::default() });
+        let mut look = mood_with_colors("B");
+        look.kde.font = Some("Noto Sans,11".into());
+        look.kitty = Some(Kitty { opacity: Some(0.45), ..Default::default() });
+        let r = old.refresh(&look, false);
+        assert_eq!(r.kde.colors.as_deref(), Some("B"));
+        assert!(r.kde.font.is_none());
+        assert_eq!(r.kitty.as_ref().unwrap().opacity, Some(0.9));
+        assert_eq!(r.preview.as_deref(), Some("/p.png"));
+        assert_eq!(old.refresh(&look, true).kitty.unwrap().opacity, Some(0.45));
+        assert!(!old.same_look(&look));
+        assert!(mood_with_colors("B").same_look(&Mood { preview: Some("/x".into()), ..mood_with_colors("B") }));
+    }
+
+    fn mood_with_colors(c: &str) -> Mood {
+        let mut m = Mood::default();
+        m.kde.colors = Some(c.into());
+        m
     }
 
     #[test]
