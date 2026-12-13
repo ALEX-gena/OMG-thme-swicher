@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=OMG Theme Switcher
+Comment=Switch wallpaper and theme together
+Exec=omg ui
+Icon=preferences-desktop-theme
+Categories=Settings;DesktopSettings;
