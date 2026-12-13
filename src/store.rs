@@ -1,23 +1,22 @@
 use crate::mood::{Kde, Mood, Wallpaper};
-use crate::{desk, kde, sched};
-use serde::{Deserialize, Serialize};
+use crate::{kde, sched};
+use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// What plasmashell keeps the panels, widgets and desktop containments in.
+const LAYOUT_FILES: &[&str] = &["plasma-org.kde.plasma.desktop-appletsrc", "plasmashellrc"];
 
 pub struct Store {
     pub config: PathBuf,
     moods: PathBuf,
+    layouts: PathBuf,
     state: PathBuf,
-}
-
-// desktop id -> mood name
-#[derive(Serialize, Deserialize, Default)]
-struct Binds {
-    #[serde(default)]
-    desktops: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,11 +51,67 @@ fn read_state(path: &Path) -> String {
     fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
+fn systemctl(action: &str) -> Result<(), String> {
+    let ok = Command::new("systemctl")
+        .args(["--user", action, "plasma-plasmashell.service"])
+        .status()
+        .map_err(|e| format!("systemctl: {e}"))?
+        .success();
+    if ok { Ok(()) } else { Err(format!("systemctl --user {action} plasma-plasmashell failed")) }
+}
+
+fn shell_on_bus() -> bool {
+    Command::new("gdbus")
+        .args(["call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus"])
+        .args(["--method", "org.freedesktop.DBus.NameHasOwner", "org.kde.plasmashell"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("true"))
+}
+
+// The unit allows three starts a minute; a few layout switches in a row would
+// hit that and leave the desktop empty, so the counter is cleared first.
+fn start_shell() -> Result<(), String> {
+    let _ = systemctl("reset-failed");
+    let res = systemctl("start").or_else(|_| {
+        thread::sleep(Duration::from_secs(1));
+        let _ = systemctl("reset-failed");
+        systemctl("start")
+    });
+    if let Err(e) = &res {
+        let _ = Command::new("notify-send")
+            .args(["-u", "critical", "OMG Theme Switcher", &format!("{e}\nrun: systemctl --user start plasma-plasmashell")])
+            .status();
+    }
+    res
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+// A layout dir with this file and nothing else means KDE's default layout.
+const FRESH: &str = "fresh";
+
+// plasmashell takes a moment to bring its desktops up again
+fn wait_for_shell() {
+    for _ in 0..100 {
+        let up = Command::new("qdbus6")
+            .args(["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", "print(desktops().length)"])
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().is_ok_and(|n| n > 0));
+        if up {
+            return;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
 impl Store {
     pub fn new() -> Store {
         let config = xdg("XDG_CONFIG_HOME", ".config");
         Store {
             moods: config.join("omg/moods"),
+            layouts: config.join("omg/layouts"),
             state: xdg("XDG_STATE_HOME", ".local/state").join("omg"),
             config,
         }
@@ -66,8 +121,8 @@ impl Store {
         self.state.join(name)
     }
 
-    // Everything that changes moods or the screen takes this, so a desktop
-    // switch and the picker never run at the same time.
+    // Everything that changes moods or the screen takes this, so the timer
+    // and the picker never run at the same time.
     fn lock(&self) -> Result<File, String> {
         io(&self.state, fs::create_dir_all(&self.state))?;
         let path = self.st("lock");
@@ -108,13 +163,37 @@ impl Store {
         write(&path, &m)
     }
 
-    pub fn save(&self, name: &str) -> Result<(), String> {
-        let _l = self.lock()?;
-        self.store(name, self.current())
+    // What is on screen, with the layout in use if omg knows it.
+    pub fn current(&self) -> Mood {
+        let mut m = kde::capture(&self.config);
+        m.layout = Some(read_state(&self.st("layout"))).filter(|l| !l.is_empty());
+        m
     }
 
-    pub fn current(&self) -> Mood {
-        kde::capture(&self.config)
+    // A saved mood keeps the layout too. With none known yet, the files on
+    // disk become a new one.
+    pub fn save(&self, name: &str) -> Result<(), String> {
+        let _l = self.lock()?;
+        let m = self.current_with_layout()?;
+        self.store(name, m)
+    }
+
+    fn current_with_layout(&self) -> Result<Mood, String> {
+        self.ensure_layout()?;
+        Ok(self.current())
+    }
+
+    // Gives the layout on disk a key when omg does not know it yet, so it is
+    // always kept somewhere before anything replaces it.
+    fn ensure_layout(&self) -> Result<String, String> {
+        let active = read_state(&self.st("layout"));
+        if valid_key(&active) && self.layouts.join(&active).is_dir() {
+            return Ok(active);
+        }
+        let key = new_key();
+        self.copy_layout(&self.config, &self.layouts.join(&key))?;
+        put(&self.st("layout"), &key)?;
+        Ok(key)
     }
 
     fn scheduled_note(&self, name: &str) -> Option<String> {
@@ -128,10 +207,8 @@ impl Store {
     pub fn delete(&self, name: &str) -> Result<Option<String>, String> {
         let _l = self.lock()?;
         let path = self.path(name)?;
+        // the saved layout stays: undo may still need it, and it is small
         io(&path, fs::remove_file(&path))?;
-        let mut b = self.binds()?;
-        b.desktops.retain(|_, m| m != name);
-        self.write_binds(&b)?;
         Ok(self.scheduled_note(name))
     }
 
@@ -143,45 +220,12 @@ impl Store {
             return Err(format!("{new} already exists"));
         }
         io(&from, fs::rename(&from, &to))?;
-        let mut b = self.binds()?;
-        for m in b.desktops.values_mut().filter(|m| *m == old) {
-            *m = new.to_string();
-        }
-        self.write_binds(&b)?;
         Ok(self.scheduled_note(old))
-    }
-
-    fn binds(&self) -> Result<Binds, String> {
-        let path = self.config.join("omg/desktops.toml");
-        match fs::read_to_string(&path) {
-            Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display())),
-            Err(_) => Ok(Binds::default()),
-        }
-    }
-
-    fn write_binds(&self, b: &Binds) -> Result<(), String> {
-        put(&self.config.join("omg/desktops.toml"), &toml::to_string(b).map_err(|e| e.to_string())?)
     }
 
     pub fn schedule(&self) -> Schedule {
         let path = self.config.join("omg/schedule.toml");
         fs::read_to_string(path).ok().and_then(|s| toml::from_str(&s).ok()).unwrap_or_default()
-    }
-
-    // mood name -> names of the desktops it belongs to
-    pub fn desk_names(&self) -> BTreeMap<String, Vec<String>> {
-        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let Ok(b) = self.binds() else { return out };
-        if b.desktops.is_empty() {
-            return out;
-        }
-        for d in desk::list().unwrap_or_default() {
-            if let Some(m) = b.desktops.get(&d.id) {
-                let name = if d.name.chars().all(|c| c.is_ascii_digit()) { format!("デスクトップ {}", d.name) } else { d.name };
-                out.entry(m.clone()).or_default().push(name);
-            }
-        }
-        out
     }
 
     fn matching(&self, look: &Mood) -> Option<String> {
@@ -193,11 +237,73 @@ impl Store {
         (1..).map(|i| if i == 1 { base.to_string() } else { format!("{base} {i}") }).find(|n| !names.contains(n)).unwrap_or_default()
     }
 
+    fn copy_layout(&self, from: &Path, to: &Path) -> Result<(), String> {
+        io(to, fs::create_dir_all(to))?;
+        for f in LAYOUT_FILES {
+            let src = from.join(f);
+            if src.exists() {
+                let tmp = to.join(format!("{f}.tmp"));
+                io(&tmp, fs::copy(&src, &tmp))?;
+                io(&tmp, fs::rename(&tmp, to.join(f)))?;
+            }
+        }
+        let _ = fs::remove_file(to.join(FRESH));
+        Ok(())
+    }
+
+    // Puts a saved layout in place of the one in ~/.config, file by file
+    // through a temporary name; a fresh one removes the files instead.
+    fn place_layout(&self, saved: &Path) -> Result<(), String> {
+        let fresh = saved.join(FRESH).exists();
+        for f in LAYOUT_FILES {
+            let dst = self.config.join(f);
+            if !fresh && saved.join(f).exists() {
+                let tmp = self.config.join(format!("{f}.omg"));
+                io(&tmp, fs::copy(saved.join(f), &tmp))?;
+                io(&dst, fs::rename(&tmp, &dst))?;
+            } else if dst.exists() {
+                io(&dst, fs::remove_file(&dst))?;
+            }
+        }
+        Ok(())
+    }
+
+    // Swaps the panel and widget layout. plasmashell is stopped first so it
+    // writes out the layout in use, which is kept under its key; then the
+    // wanted one is put in place. If that goes wrong half way the old one is
+    // put back, and plasmashell is started again in any case.
+    fn switch_layout(&self, key: &str) -> Result<(), String> {
+        let saved = self.layouts.join(key);
+        if !valid_key(key) || !saved.is_dir() {
+            return Err(format!("no saved layout {key:?}"));
+        }
+        let active = self.ensure_layout()?;
+        systemctl("stop")?;
+        if shell_on_bus() {
+            // running outside the unit, it would write its layout over ours
+            let _ = start_shell();
+            return Err("plasmashell is not run by plasma-plasmashell.service, layout left alone".into());
+        }
+        let kept = self.layouts.join(&active);
+        let res = self.copy_layout(&self.config, &kept).and_then(|_| {
+            self.place_layout(&saved).inspect_err(|_| {
+                let _ = self.place_layout(&kept);
+            })
+        });
+        let res = res.and_then(|_| put(&self.st("layout"), key));
+        let started = start_shell();
+        wait_for_shell();
+        res.and(started)
+    }
+
     // Applies only what differs from the screen. With remember, the old values
     // are kept for undo. Ok carries the number of changes and anything skipped.
     fn apply(&self, want: &Mood, remember: bool) -> Result<Done, String> {
-        let cur = self.current();
-        let mut ch = want.changes(&cur);
+        if want.layout.is_some() {
+            self.ensure_layout()?;
+        }
+        let before = self.current();
+        let mut ch = want.changes(&before);
         let mut note = None;
         if ch.kitty.is_some() && !self.kitty_included() {
             ch.kitty = None;
@@ -209,7 +315,7 @@ impl Store {
         let last = self.st("last.toml");
         let failed = self.st("last.failed");
         if remember {
-            let mut undo = ch.mask(&cur);
+            let mut undo = ch.mask(&before);
             if failed.exists()
                 && let Ok(older) = read(&last)
             {
@@ -217,10 +323,23 @@ impl Store {
             }
             write(&last, &undo)?;
         }
+        let count = ch.count();
+        if let Some(key) = &ch.layout {
+            self.switch_layout(key).inspect_err(|_| {
+                if remember {
+                    let _ = fs::write(&failed, "");
+                }
+            })?;
+            // the new layout comes with its own wallpaper and so on
+            ch = want.changes(&self.current());
+            if !self.kitty_included() {
+                ch.kitty = None;
+            }
+        }
         let errs = kde::run(&kde::plan(&ch, &self.config));
         if errs.is_empty() {
             let _ = fs::remove_file(&failed);
-            Ok((ch.count(), note))
+            Ok((count, note))
         } else {
             if remember {
                 let _ = fs::write(&failed, "");
@@ -229,68 +348,27 @@ impl Store {
         }
     }
 
-    // A desktop whose screen did not end up as its mood (an apply failed) is
-    // not saved when it is left.
-    fn taint(&self, id: &str) {
-        let _ = put(&self.st("tainted"), id);
-    }
-
-    // On a desktop that has a mood, picking another one moves the desktop to it.
     pub fn apply_named(&self, name: &str) -> Result<Done, String> {
         let m = self.load(name)?;
         let _l = self.lock()?;
-        self.settle()?;
-        let mut b = self.binds()?;
-        let here = if b.desktops.is_empty() { None } else { desk::current().ok() };
-        let done = match self.apply(&m, true) {
-            Ok(d) => d,
-            Err(e) => {
-                if let Some(h) = here.as_deref().filter(|h| b.desktops.contains_key(*h)) {
-                    self.taint(h);
-                }
-                return Err(e);
-            }
-        };
-        if let Some(h) = here
-            && let Some(bound) = b.desktops.get_mut(&h)
-        {
-            let _ = fs::remove_file(self.st("tainted"));
-            if bound != name {
-                put(&self.st("last.bind"), &format!("{h}\t{bound}"))?;
-                *bound = name.to_string();
-                self.write_binds(&b)?;
-            }
-        }
-        Ok(done)
+        self.apply(&m, true)
     }
 
     pub fn undo(&self) -> Result<Done, String> {
         let _l = self.lock()?;
-        self.settle()?;
         let m = read(&self.st("last.toml")).map_err(|_| "nothing to undo".to_string())?;
-        let done = self.apply(&m, true)?;
-        // put the desktop back on the mood it had, and remember the other for a redo
-        let bind = self.st("last.bind");
-        if let Some((id, name)) = read_state(&bind).split_once('\t').map(|(a, b)| (a.to_string(), b.to_string())) {
-            let mut b = self.binds()?;
-            if let Some(bound) = b.desktops.get_mut(&id) {
-                put(&bind, &format!("{id}\t{bound}"))?;
-                *bound = name;
-                self.write_binds(&b)?;
-            }
-        }
-        Ok(done)
+        self.apply(&m, true)
     }
 
-    // What a new desktop starts from: ~/.config/omg/blank.toml, or a plain
-    // dark Breeze with a single color wallpaper.
+    // The look a fresh start gets: ~/.config/omg/blank.toml, or a plain dark
+    // Breeze with a single color wallpaper.
     fn blank(&self) -> Result<Mood, String> {
         let path = self.config.join("omg/blank.toml");
         if path.exists() {
             return read(&path);
         }
         let s = |v: &str| Some(v.to_string());
-        let m = Mood {
+        Ok(Mood {
             wallpaper: Some(Wallpaper {
                 plugin: "org.kde.color".into(),
                 config: [("Color".to_string(), "#1b1e24".to_string())].into(),
@@ -306,100 +384,27 @@ impl Store {
                 font: s(kde::DEFAULT_FONT),
             },
             ..Default::default()
-        };
-        Ok(m)
+        })
     }
 
-    // Keeps what is on screen (under the desktop's mood, the mood it is
-    // exactly, or a new "auto" one), then opens a new desktop that starts
-    // from the blank look.
-    pub fn new_desktop(&self) -> Result<String, String> {
+    // Keeps what is on screen, panels included (under the mood it is exactly,
+    // or a new "auto" one), then starts over from KDE's defaults: default
+    // panels and widgets, and the blank look. Undo brings it all back.
+    pub fn reset(&self) -> Result<String, String> {
         let _l = self.lock()?;
-        self.settle()?;
-        let fresh = self.blank()?;
-        let look = self.current();
-        let here = desk::current()?;
-        let mut b = self.binds()?;
-        match b.desktops.entry(here) {
-            Entry::Occupied(slot) => {
-                let name = slot.get();
-                if let Ok(old) = self.load(name) {
-                    self.store(name, old.refresh(&look, self.kitty_included()))?;
-                }
-            }
-            Entry::Vacant(slot) => {
-                let name = match self.matching(&look) {
-                    Some(n) => n,
-                    None => {
-                        let n = self.unique(&format!("自動 {}", sched::now("%m-%d %H:%M")));
-                        self.store(&n, look)?;
-                        n
-                    }
-                };
-                slot.insert(name);
-            }
+        let look = self.current_with_layout()?;
+        if self.matching(&look).is_none() {
+            let n = self.unique(&format!("自動 {}", sched::now("%m-%d %H:%M")));
+            self.store(&n, look)?;
         }
-        let count = desk::list()?.len();
-        let id = desk::create(&(count + 1).to_string())?;
-        let name = self.unique(&format!("デスクトップ {}", count + 1));
+        let mut fresh = self.blank()?;
+        let key = new_key();
+        put(&self.layouts.join(&key).join(FRESH), "")?;
+        fresh.layout = Some(key);
+        let name = self.unique(&format!("まっさら {}", sched::now("%m-%d %H:%M")));
         self.store(&name, fresh.clone())?;
-        b.desktops.insert(id.clone(), name.clone());
-        self.write_binds(&b)?;
-        desk::switch(&id)?;
-        // the old desktop is saved above, so "omg desk" has nothing left to do
-        put(&self.st("desk"), &id)?;
-        let _ = fs::remove_file(self.st("last.toml"));
-        let _ = fs::remove_file(self.st("last.bind"));
-        self.apply(&fresh, false).inspect_err(|_| self.taint(&id))?;
+        self.apply(&fresh, true)?;
         Ok(name)
-    }
-
-    pub fn desk(&self) -> Result<Done, String> {
-        let _l = self.lock()?;
-        self.settle()
-    }
-
-    // Catches up with desktop switches: the desktop left keeps what was on
-    // screen, the one entered gets its mood back (or the scheduled one).
-    // Loops until KWin's current desktop stops moving, so a quick run of
-    // switches ends on the right one. Called with the lock held, and first in
-    // everything else that holds it, so nothing lands on the wrong desktop.
-    fn settle(&self) -> Result<Done, String> {
-        let seen = self.st("desk");
-        let mut total = (0, None);
-        for _ in 0..8 {
-            let Ok(cur) = desk::current() else { break };
-            let last = read_state(&seen);
-            if cur == last {
-                break;
-            }
-            let b = self.binds()?;
-            if let Some(name) = b.desktops.get(&last)
-                && read_state(&self.st("tainted")) != last
-                && let Ok(old) = self.load(name)
-            {
-                self.store(name, old.refresh(&self.current(), self.kitty_included()))?;
-            }
-            put(&seen, &cur)?;
-            let _ = fs::remove_file(self.st("tainted"));
-            // undo is per visit, it must not bring another desktop's look here
-            let _ = fs::remove_file(self.st("last.toml"));
-            let _ = fs::remove_file(self.st("last.bind"));
-            let want = match b.desktops.get(&cur) {
-                Some(name) => match self.load(name) {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        self.taint(&cur);
-                        return Err(e);
-                    }
-                },
-                None => self.scheduled(),
-            };
-            if let Some(m) = want {
-                total = self.apply(&m, false).inspect_err(|_| self.taint(&cur))?;
-            }
-        }
-        Ok(total)
     }
 
     fn scheduled(&self) -> Option<Mood> {
@@ -408,17 +413,14 @@ impl Store {
         self.load(name).ok()
     }
 
-    // Run by the timer. Desktops with their own mood are left alone.
+    // Changes the look only; restarting plasmashell in the middle of work
+    // would be rude.
     pub fn tick(&self) -> Result<Done, String> {
-        let _l = self.lock()?;
-        self.settle()?;
-        let Some(m) = self.scheduled() else {
+        let Some(mut m) = self.scheduled() else {
             return Ok((0, None));
         };
-        let b = self.binds()?;
-        if !b.desktops.is_empty() && desk::current().is_ok_and(|c| b.desktops.contains_key(&c)) {
-            return Ok((0, None));
-        }
+        m.layout = None;
+        let _l = self.lock()?;
         self.apply(&m, false)
     }
 
@@ -426,6 +428,11 @@ impl Store {
         fs::read_to_string(self.config.join("kitty/kitty.conf"))
             .is_ok_and(|s| s.lines().any(|l| l.trim() == kde::KITTY_INCLUDE))
     }
+}
+
+fn new_key() -> String {
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}{:05x}", t.as_secs(), t.subsec_micros())
 }
 
 fn read(path: &Path) -> Result<Mood, String> {
@@ -445,7 +452,7 @@ mod tests {
         let root = env::temp_dir().join(format!("omg-store-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("omg/moods")).unwrap();
-        Store { moods: root.join("omg/moods"), state: root.join("state"), config: root }
+        Store { moods: root.join("omg/moods"), layouts: root.join("omg/layouts"), state: root.join("state"), config: root }
     }
 
     fn mood(colors: &str) -> Mood {
@@ -455,22 +462,72 @@ mod tests {
     }
 
     #[test]
-    fn delete_and_rename_follow_binds() {
-        let s = store("binds");
+    fn rename_and_delete() {
+        let s = store("names");
         s.store("a", mood("A")).unwrap();
         s.store("b", mood("B")).unwrap();
-        let mut b = Binds::default();
-        b.desktops.insert("d1".into(), "a".into());
-        b.desktops.insert("d2".into(), "b".into());
-        s.write_binds(&b).unwrap();
         put(&s.config.join("omg/schedule.toml"), "[times]\n\"07:00\" = \"a\"\n").unwrap();
-
         assert!(s.rename("a", "night").unwrap().is_some());
-        assert_eq!(s.binds().unwrap().desktops["d1"], "night");
         assert!(s.rename("night", "b").is_err());
         assert!(s.delete("b").unwrap().is_none());
-        assert!(!s.binds().unwrap().desktops.contains_key("d2"));
         assert_eq!(s.names(), vec!["night"]);
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn delete_keeps_layouts_and_keys_are_checked() {
+        let s = store("layouts");
+        fs::create_dir_all(s.layouts.join("k1")).unwrap();
+        s.store("a", Mood { layout: Some("k1".into()), ..mood("A") }).unwrap();
+        s.delete("a").unwrap();
+        assert!(s.layouts.join("k1").exists());
+        assert!(!valid_key(""));
+        assert!(!valid_key(".."));
+        assert!(!valid_key("/tmp"));
+        assert!(valid_key(&new_key()));
+        assert!(s.switch_layout("..").is_err());
+        assert!(s.switch_layout("missing").is_err());
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn place_saved_and_fresh_layouts() {
+        let s = store("place");
+        fs::write(s.config.join(LAYOUT_FILES[0]), "now").unwrap();
+        fs::write(s.config.join(LAYOUT_FILES[1]), "now rc").unwrap();
+        let saved = s.layouts.join("k1");
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(saved.join(LAYOUT_FILES[0]), "saved").unwrap();
+        s.place_layout(&saved).unwrap();
+        assert_eq!(fs::read_to_string(s.config.join(LAYOUT_FILES[0])).unwrap(), "saved");
+        assert!(!s.config.join(LAYOUT_FILES[1]).exists());
+
+        let fresh = s.layouts.join("k2");
+        put(&fresh.join(FRESH), "").unwrap();
+        s.place_layout(&fresh).unwrap();
+        assert!(!s.config.join(LAYOUT_FILES[0]).exists());
+        s.copy_layout(&saved, &fresh).unwrap();
+        assert!(!fresh.join(FRESH).exists(), "saving real files ends the fresh mark");
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn unknown_layout_gets_kept_first() {
+        let s = store("ensure");
+        fs::write(s.config.join(LAYOUT_FILES[0]), "mine").unwrap();
+        let key = s.ensure_layout().unwrap();
+        assert_eq!(fs::read_to_string(s.layouts.join(&key).join(LAYOUT_FILES[0])).unwrap(), "mine");
+        assert_eq!(s.ensure_layout().unwrap(), key);
+        fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn copy_layout_files() {
+        let s = store("copy");
+        fs::write(s.config.join(LAYOUT_FILES[0]), "[Containments][1]\n").unwrap();
+        s.copy_layout(&s.config, &s.layouts.join("k")).unwrap();
+        assert!(s.layouts.join("k").join(LAYOUT_FILES[0]).exists());
+        assert!(!s.layouts.join("k").join(LAYOUT_FILES[1]).exists());
         fs::remove_dir_all(&s.config).unwrap();
     }
 
@@ -486,14 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn broken_binds_are_an_error() {
-        let s = store("broken");
-        put(&s.config.join("omg/desktops.toml"), "desktops = [").unwrap();
-        assert!(s.binds().is_err());
-        fs::remove_dir_all(&s.config).unwrap();
-    }
-
-    #[test]
     fn store_keeps_preview_and_finds_exact_match() {
         let s = store("match");
         let mut m = mood("A");
@@ -503,7 +552,6 @@ mod tests {
         let back = s.load("a").unwrap();
         assert_eq!(back.preview.as_deref(), Some("/p.png"));
         assert_eq!(back.kde.colors.as_deref(), Some("B"));
-
         assert_eq!(s.matching(&mood("B")).as_deref(), Some("a"));
         let mut more = mood("B");
         more.kde.icons = Some("breeze".into());
@@ -511,5 +559,12 @@ mod tests {
         assert_eq!(s.unique("a"), "a 2");
         assert!(s.path("x\ty").is_err());
         fs::remove_dir_all(&s.config).unwrap();
+    }
+
+    #[test]
+    fn keys_are_unique() {
+        let a = new_key();
+        thread::sleep(Duration::from_millis(2));
+        assert_ne!(a, new_key());
     }
 }

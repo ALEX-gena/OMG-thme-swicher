@@ -53,6 +53,7 @@ pub fn capture(config: &Path) -> Mood {
         wallpaper: live.or_else(|| wallpaper(&applets)),
         kde,
         kitty: kitty(&config.join("kitty")),
+        layout: None,
     }
 }
 
