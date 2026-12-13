@@ -27,7 +27,7 @@ For kitty colors, add this as the last line of `~/.config/kitty/kitty.conf`:
     omg undo         go back to before the last apply
     omg list
     omg current      print what is on screen
-    omg new          keep this look and open a new desktop with a blank one
+    omg reset        keep this look and start over from KDE's defaults
     omg rename OLD NEW
     omg delete NAME
 
@@ -42,10 +42,7 @@ In the picker:
     Delete twice             delete
     Esc                      close
 
-The "+" card at the end keeps what is on screen (under the mood it matches,
-or a new "自動 ..." one) and opens a new virtual desktop that starts from a
-blank look: dark Breeze and a plain color wallpaper. Put a mood in
-`~/.config/omg/blank.toml` to start from something else.
+The "+" card at the end does the same as `omg reset`.
 
 To open it with a key, add the application in System Settings > Keyboard >
 Shortcuts > Add New > Application and set e.g. Ctrl+Meta+O.
@@ -77,26 +74,28 @@ part may be left out and is then not touched:
     foreground = "#fcfcfc"
 
 `[wallpaper]` works with any wallpaper plugin; `config` is that plugin's
-General group. `accent = ""` means the color scheme's own accent.
+General group. `accent = ""` means the color scheme's own accent. A mood
+saved by omg also has `layout = "..."`, the key of its saved panel layout;
+leave it as it is or remove it.
 
-## A look per desktop
+## Starting over
 
-A desktop picked up by "+" keeps its own mood: leaving it saves what is on
-screen into that mood, entering it applies the mood again. Picking a mood in
-the picker while on such a desktop moves the desktop to that mood. Desktops
-without a mood are left alone, or follow the schedule.
+`omg reset` (or "+") first saves what is on screen, panels and widgets
+included, under the mood it matches or a new "自動 ..." one. Then plasmashell
+is stopped, its layout files are moved aside and it is started again, so KDE
+builds its default panels and desktop; the blank look goes on top: dark
+Breeze and a plain color wallpaper. Put a mood in `~/.config/omg/blank.toml`
+to start from something else. The new start is saved as "まっさら ...".
 
-Nothing stays running for this. A KWin script asks systemd to start a short
-`omg desk` on every switch:
+A mood saved by omg knows its panel layout (kept in `~/.config/omg/layouts/`).
+Picking a mood with another layout restarts plasmashell with that layout,
+which takes a few seconds; moods with the same layout switch at once. Changes
+made to the panels are kept for the layout that was on screen. Undo right
+after a reset brings the old panels back. Moods without `layout` (saved by
+older versions, or written by hand) leave the panels as they are. Saved
+layouts are never deleted, not even with their mood.
 
-    cp dist/omg-desk@.service dist/omg-tick.service ~/.config/systemd/user/
-    systemctl --user daemon-reload
-    kpackagetool6 --type KWin/Script --install dist/kwin/omg-desk
-    kwriteconfig6 --file kwinrc --group Plugins --key omg-deskEnabled true
-    qdbus6 org.kde.KWin /KWin reconfigure
-
-Desktops with different color schemes repaint every app on each switch, which
-takes a moment; desktops that differ only in wallpaper switch quickly.
+In the picker "+" asks for a second Enter before it starts over.
 
 ## Schedule
 
@@ -109,11 +108,13 @@ takes a moment; desktops that differ only in wallpaper switch quickly.
 The latest time that has passed wins. `omg timer` writes a systemd timer for
 these times, which runs `omg tick` only then:
 
+    cp dist/omg-tick.service ~/.config/systemd/user/
     omg timer
     systemctl --user daemon-reload
     systemctl --user enable --now omg-tick.timer
 
-Run `omg timer` again after changing the times.
+Run `omg timer` again after changing the times. The schedule changes the
+look only, never the panels.
 
 ## Limits
 
