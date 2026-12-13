@@ -27,6 +27,9 @@ For kitty colors, add this as the last line of `~/.config/kitty/kitty.conf`:
     omg undo         go back to before the last apply
     omg list
     omg current      print what is on screen
+    omg new          keep this look and open a new desktop to change from
+    omg rename OLD NEW
+    omg delete NAME
 
 In the picker:
 
@@ -35,7 +38,12 @@ In the picker:
     Space                    apply and keep it open
     Ctrl+Z                   undo
     Ctrl+S                   save what is on screen
+    F2                       rename
+    Delete twice             delete
     Esc                      close
+
+The "+" card at the end keeps what is on screen (under the mood it matches,
+or a new "自動 ..." one) and opens a new virtual desktop with a copy of it.
 
 To open it with a key, add the application in System Settings > Keyboard >
 Shortcuts > Add New > Application and set e.g. Ctrl+Meta+O.
@@ -68,6 +76,42 @@ part may be left out and is then not touched:
 
 `[wallpaper]` works with any wallpaper plugin; `config` is that plugin's
 General group. `accent = ""` means the color scheme's own accent.
+
+## A look per desktop
+
+A desktop picked up by "+" keeps its own mood: leaving it saves what is on
+screen into that mood, entering it applies the mood again. Picking a mood in
+the picker while on such a desktop moves the desktop to that mood. Desktops
+without a mood are left alone, or follow the schedule.
+
+Nothing stays running for this. A KWin script asks systemd to start a short
+`omg desk` on every switch:
+
+    cp dist/omg-desk@.service dist/omg-tick.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    kpackagetool6 --type KWin/Script --install dist/kwin/omg-desk
+    kwriteconfig6 --file kwinrc --group Plugins --key omg-deskEnabled true
+    qdbus6 org.kde.KWin /KWin reconfigure
+
+Desktops with different color schemes repaint every app on each switch, which
+takes a moment; desktops that differ only in wallpaper switch quickly.
+
+## Schedule
+
+`~/.config/omg/schedule.toml`:
+
+    [times]
+    "07:00" = "day"
+    "19:30" = "night"
+
+The latest time that has passed wins. `omg timer` writes a systemd timer for
+these times, which runs `omg tick` only then:
+
+    omg timer
+    systemctl --user daemon-reload
+    systemctl --user enable --now omg-tick.timer
+
+Run `omg timer` again after changing the times.
 
 ## Limits
 
