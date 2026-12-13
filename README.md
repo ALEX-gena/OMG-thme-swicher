@@ -21,12 +21,24 @@ For kitty colors, add this as the last line of `~/.config/kitty/kitty.conf`:
 
 ## Usage
 
-    omg              open the window
+    omg              open the picker, or close it when it is open
     omg save night   save what is on screen as "night"
     omg apply night
     omg undo         go back to before the last apply
     omg list
     omg current      print what is on screen
+
+In the picker:
+
+    Left/Right, h/l, wheel   choose
+    Enter, click             apply and close
+    Space                    apply and keep it open
+    Ctrl+Z                   undo
+    Ctrl+S                   save what is on screen
+    Esc                      close
+
+To open it with a key, add the application in System Settings > Keyboard >
+Shortcuts > Add New > Application and set e.g. Ctrl+Meta+O.
 
 Moods live in `~/.config/omg/moods/NAME.toml` and can be edited by hand. Any
 part may be left out and is then not touched:
