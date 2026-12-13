@@ -27,7 +27,7 @@ For kitty colors, add this as the last line of `~/.config/kitty/kitty.conf`:
     omg undo         go back to before the last apply
     omg list
     omg current      print what is on screen
-    omg new          keep this look and open a new desktop to change from
+    omg new          keep this look and open a new desktop with a blank one
     omg rename OLD NEW
     omg delete NAME
 
@@ -43,7 +43,9 @@ In the picker:
     Esc                      close
 
 The "+" card at the end keeps what is on screen (under the mood it matches,
-or a new "自動 ..." one) and opens a new virtual desktop with a copy of it.
+or a new "自動 ..." one) and opens a new virtual desktop that starts from a
+blank look: dark Breeze and a plain color wallpaper. Put a mood in
+`~/.config/omg/blank.toml` to start from something else.
 
 To open it with a key, add the application in System Settings > Keyboard >
 Shortcuts > Add New > Application and set e.g. Ctrl+Meta+O.
