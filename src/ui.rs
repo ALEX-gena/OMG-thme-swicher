@@ -36,25 +36,37 @@ fn write_list(store: &Store, dir: &Path, message: &str) -> Result<(), String> {
     fs::write(&path, serde_json::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+// A window that is already open, from the pid file.
+fn open_window(pid_file: &Path) -> Option<String> {
+    let pid = fs::read_to_string(pid_file).ok()?.trim().to_string();
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    comm.starts_with("qml").then_some(pid)
+}
+
 // The window reports clicks as "omg:<action>" lines on stderr and rereads
 // moods.json, so it stays open while moods are tried one after another.
+// Starting it while it is open closes it, so one shortcut toggles it.
 pub fn run(store: &Store) -> Result<(), String> {
     let dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("omg");
+    let pid_file = dir.join("ui.pid");
+    if let Some(pid) = open_window(&pid_file) {
+        Command::new("kill").arg(&pid).status().map_err(|e| format!("kill: {e}"))?;
+        return Ok(());
+    }
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::write(dir.join("main.qml"), QML).map_err(|e| e.to_string())?;
     write_list(store, &dir, "")?;
 
-    let mut qml = Command::new("qml6");
-    // without a terminal on stderr Qt would send the log to journald instead
-    qml.arg(dir.join("main.qml"))
+    let mut child = Command::new("qml6")
+        .arg(dir.join("main.qml"))
         .env("QML_XHR_ALLOW_FILE_READ", "1")
+        // without a terminal on stderr Qt would send the log to journald instead
         .env("QT_FORCE_STDERR_LOGGING", "1")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
-        qml.env("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
-    }
-    let mut child = qml.spawn().map_err(|e| format!("qml6: {e}"))?;
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("qml6: {e}"))?;
+    fs::write(&pid_file, child.id().to_string()).map_err(|e| format!("{}: {e}", pid_file.display()))?;
     let Some(err) = child.stderr.take() else {
         return Err("qml6: no stderr".into());
     };
@@ -80,5 +92,6 @@ pub fn run(store: &Store) -> Result<(), String> {
         write_list(store, &dir, &message)?;
     }
     child.wait().map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&pid_file);
     Ok(())
 }
