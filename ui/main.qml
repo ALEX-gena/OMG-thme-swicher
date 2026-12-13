@@ -67,7 +67,13 @@ Window {
 
     function pick(stay) {
         if (onNew) {
-            send("new")
+            // it restarts plasmashell and replaces the panels, so ask once more
+            if (armed !== current) {
+                armed = current
+                message = "もう一度 Enter で、今の見た目とパネルを保存してすべて初期状態に戻す"
+                return
+            }
+            send("reset")
             close()
             return
         }
@@ -379,7 +385,7 @@ Window {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: win.onNew ? "新しいデスクトップ" : win.moods[win.current].name
+                text: win.onNew ? "まっさらから始める" : win.moods[win.current].name
                 color: "#eef1f5"
                 font.pixelSize: win.cardH * 0.075
                 font.bold: true
@@ -389,9 +395,8 @@ Window {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: {
                     if (win.onNew)
-                        return "今の見た目を残して、真っさらなデスクトップを開く"
-                    const d = win.moods[win.current].desk
-                    return (win.current + 1) + " / " + win.moods.length + (d ? "      " + d : "")
+                        return "今の見た目とパネルを保存して、すべて初期状態に戻す"
+                    return (win.current + 1) + " / " + win.moods.length
                 }
                 color: "#8b94a3"
                 font.pixelSize: win.cardH * 0.032
